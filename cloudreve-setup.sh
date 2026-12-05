@@ -34,6 +34,8 @@ INSTALL_UNATTENDED_UPGRADES="${INSTALL_UNATTENDED_UPGRADES:-1}"
 SKIP_LETSENCRYPT="${SKIP_LETSENCRYPT:-0}"      # 1 = nur Self-Signed-Zertifikat
 TIMEZONE="${TIMEZONE:-Europe/Berlin}"
 CR_LICENSE_KEY="${CR_LICENSE_KEY:-}"           # Cloudreve Pro; leer = Community. Wird in /etc/cloudreve/license.env gespeichert.
+INCLUDE_WWW="${INCLUDE_WWW:-1}"                # 1 = Zertifikat + HTTP-Redirect auch fuer www.$DOMAIN
+EXTRA_DOMAINS="${EXTRA_DOMAINS:-}"             # weitere Namen, leergetrennt (z.B. "cloud.example.com")
 
 DATA_DIR="$INSTALL_DIR/data"
 # Zertifikate bewusst NICHT auf dem Daten-Share: der erste Install-Lauf legt
@@ -109,6 +111,36 @@ svc_file_exists() { as_svc test -f "$1"; }
 # ----------------------------------------------------------------------------
 # Schritte
 # ----------------------------------------------------------------------------
+init_cert_domains() {
+  CERT_DOMAINS="$DOMAIN"
+  if [[ "$INCLUDE_WWW" == "1" && "$DOMAIN" != www.* ]]; then
+    CERT_DOMAINS+=" www.$DOMAIN"
+  fi
+  if [[ -n "$EXTRA_DOMAINS" ]]; then
+    CERT_DOMAINS+=" $EXTRA_DOMAINS"
+  fi
+  # Duplikate entfernen, Reihenfolge behalten
+  local -A seen=()
+  local d out=""
+  for d in $CERT_DOMAINS; do
+    [[ -n "${seen[$d]:-}" ]] && continue
+    seen[$d]=1
+    out+="$d "
+  done
+  CERT_DOMAINS="${out%% }"
+}
+
+cert_covers_all_names() {
+  local pem="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+  [[ -f "$pem" ]] || return 1
+  local names d
+  names=$(openssl x509 -in "$pem" -noout -ext subjectAltName 2>/dev/null || true)
+  [[ -n "$names" ]] || names=$(openssl x509 -in "$pem" -noout -text 2>/dev/null || true)
+  for d in $CERT_DOMAINS; do
+    grep -Eq "DNS:${d}(,|$| )" <<<"$names" || grep -Fq "DNS:$d" <<<"$names" || return 1
+  done
+}
+
 step_preflight() {
   require_root
   require_apt
@@ -116,7 +148,8 @@ step_preflight() {
   if [[ "$SKIP_LETSENCRYPT" != "1" && -z "$LE_EMAIL" ]]; then
     die "LE_EMAIL fehlt (wird fuer Let's Encrypt benoetigt). Alternativ SKIP_LETSENCRYPT=1 setzen."
   fi
-  log "Domain: $DOMAIN | Installationsverzeichnis: $INSTALL_DIR"
+  init_cert_domains
+  log "Domain: $CERT_DOMAINS | Installationsverzeichnis: $INSTALL_DIR"
 }
 
 step_system() {
@@ -343,7 +376,7 @@ step_http_redirect() {
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $DOMAIN _;
+    server_name $CERT_DOMAINS _;
 
     location ^~ /.well-known/acme-challenge/ {
         root $ACME_WEBROOT;
@@ -381,25 +414,28 @@ EOF
 }
 
 write_issue_helper() {
-  local method_args
+  local method_args d_args="" d
   if [[ "$HTTP_REDIRECT" == "1" ]]; then
     method_args="--webroot -w $ACME_WEBROOT"
   else
     method_args="--standalone --preferred-challenges http"
   fi
+  for d in $CERT_DOMAINS; do
+    d_args+=" -d $d"
+  done
   cat > "$ISSUE_HELPER" <<EOF
 #!/usr/bin/env bash
-# Fordert das Let's-Encrypt-Zertifikat fuer $DOMAIN an (oder erneuert es) und
-# installiert es fuer Cloudreve. Kann jederzeit erneut ausgefuehrt werden,
-# z.B. wenn der DNS-Eintrag bei der Installation noch nicht gestimmt hat.
+# Fordert das Let's-Encrypt-Zertifikat fuer $CERT_DOMAINS an (oder erweitert es)
+# und installiert es fuer Cloudreve. Kann jederzeit erneut ausgefuehrt werden.
 set -euo pipefail
-certbot certonly --non-interactive --agree-tos --keep-until-expiring \\
-  -m "$LE_EMAIL" -d "$DOMAIN" \\
+certbot certonly --non-interactive --agree-tos --expand --cert-name "$DOMAIN" \\
+  -m "$LE_EMAIL"$d_args \\
   $method_args \\
   --key-type ecdsa
 "$DEPLOY_HOOK"
 echo "Zertifikat installiert. Ablaufdatum:"
 runuser -u "$SERVICE_USER" -- cat "$SSL_DIR/fullchain.pem" | openssl x509 -noout -enddate
+openssl x509 -in "$SSL_DIR/fullchain.pem" -noout -ext subjectAltName 2>/dev/null || true
 EOF
   chmod 755 "$ISSUE_HELPER"
 }
@@ -408,8 +444,13 @@ make_self_signed() {
   warn "Erzeuge temporaeres Self-Signed-Zertifikat, damit Cloudreve starten kann."
   local tmp
   tmp=$(mktemp -d)
+  local san="" d
+  for d in $CERT_DOMAINS; do
+    san+="DNS:$d,"
+  done
+  san="${san%,}"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -days 30 -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" \
+    -days 30 -subj "/CN=$DOMAIN" -addext "subjectAltName=$san" \
     -keyout "$tmp/privkey.pem" -out "$tmp/fullchain.pem" >/dev/null 2>&1
   write_as_svc "$SSL_DIR/privkey.pem"   < "$tmp/privkey.pem"
   write_as_svc "$SSL_DIR/fullchain.pem" < "$tmp/fullchain.pem"
@@ -417,21 +458,26 @@ make_self_signed() {
 }
 
 dns_check() {
-  local resolved target
-  resolved=$(getent ahostsv4 "$DOMAIN" | awk '{print $1}' | sort -u | head -n1 || true)
-  if [[ -z "$resolved" ]]; then
-    warn "DNS: $DOMAIN loest derzeit auf keine IPv4-Adresse auf."
-    return 1
-  fi
+  local name resolved target rc=0
   target="${PUBLIC_IP%%/*}"
   if [[ -z "$target" ]]; then
     target=$(curl -4 -fsS --max-time 5 https://ifconfig.me 2>/dev/null || true)
   fi
-  if [[ -n "$target" && "$resolved" != "$target" ]]; then
-    warn "DNS: $DOMAIN zeigt auf $resolved, dieser Server hat aber $target."
-    return 1
-  fi
-  log "DNS: $DOMAIN -> $resolved"
+  for name in $CERT_DOMAINS; do
+    resolved=$(getent ahostsv4 "$name" | awk '{print $1}' | sort -u | head -n1 || true)
+    if [[ -z "$resolved" ]]; then
+      warn "DNS: $name loest derzeit auf keine IPv4-Adresse auf."
+      rc=1
+      continue
+    fi
+    if [[ -n "$target" && "$resolved" != "$target" ]]; then
+      warn "DNS: $name zeigt auf $resolved, dieser Server hat aber $target."
+      rc=1
+      continue
+    fi
+    log "DNS: $name -> $resolved"
+  done
+  return "$rc"
 }
 
 CERT_STATUS="selfsigned"
@@ -447,11 +493,14 @@ step_certificate() {
   # Debian liefert certbot.timer fuer die automatische Erneuerung mit.
   systemctl enable --now certbot.timer >/dev/null 2>&1 || true
 
-  if [[ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]]; then
-    log "Let's-Encrypt-Zertifikat vorhanden, wird uebernommen."
+  if cert_covers_all_names; then
+    log "Let's-Encrypt-Zertifikat deckt $CERT_DOMAINS ab, wird uebernommen."
     "$DEPLOY_HOOK"
     CERT_STATUS="letsencrypt"
     return
+  fi
+  if [[ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]]; then
+    warn "Bestehendes Zertifikat enthaelt nicht alle Namen ($CERT_DOMAINS) - wird erweitert."
   fi
 
   dns_check || warn "Let's Encrypt wird trotzdem versucht ..."

@@ -86,6 +86,8 @@ INSTALL_MEDIA_TOOLS="${INSTALL_MEDIA_TOOLS:-1}"
 SKIP_LETSENCRYPT="${SKIP_LETSENCRYPT:-0}"
 TIMEZONE="${TIMEZONE:-Europe/Berlin}"
 CR_LICENSE_KEY="${CR_LICENSE_KEY:-}"      # Cloudreve Pro; leer = Community. Nicht in die Shell-History tippen, siehe README.
+INCLUDE_WWW="${INCLUDE_WWW:-1}"
+EXTRA_DOMAINS="${EXTRA_DOMAINS:-}"
 
 SETUP_SCRIPT_NAME="cloudreve-setup.sh"
 SETUP_SCRIPT_URL="https://raw.githubusercontent.com/reichiClaw/reichi.cloud/main/${SETUP_SCRIPT_NAME}"
@@ -597,6 +599,8 @@ run_setup() {
     SKIP_LETSENCRYPT="$SKIP_LETSENCRYPT" \
     TIMEZONE="$TIMEZONE" \
     CR_LICENSE_KEY="$CR_LICENSE_KEY" \
+    INCLUDE_WWW="$INCLUDE_WWW" \
+    EXTRA_DOMAINS="$EXTRA_DOMAINS" \
     bash "/root/$SETUP_SCRIPT_NAME"
 }
 

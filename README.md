@@ -123,7 +123,9 @@ Alle Werte werden als Umgebungsvariablen übergeben.
 | `NAT_PORTS` | `80 443` | Weitergeleitete TCP-Ports |
 | `WAN_IFACE` | Default-Route | Host-Interface mit der öffentlichen IP (für SNAT) |
 | `LE_EMAIL` | – (Pflicht) | E-Mail für Let's Encrypt (entfällt bei `SKIP_LETSENCRYPT=1`) |
-| `DOMAIN` | `reichi.cloud` | Domain |
+| `DOMAIN` | `reichi.cloud` | Apex-Domain; Zertifikat gilt standardmäßig auch für `www.$DOMAIN` |
+| `INCLUDE_WWW` | `1` | `0` = kein `www.` im Zertifikat |
+| `EXTRA_DOMAINS` | leer | weitere Hostnamen, leergetrennt |
 | `PUBLIC_IP6` / `GATEWAY6` | leer | Optional IPv6 mit CIDR + Gateway |
 | `CT_MAC` | leer | Feste MAC-Adresse (manche Hoster verlangen das für Zusatz-IPs) |
 | `BRIDGE` | `vmbr0` | Proxmox-Bridge |
@@ -151,7 +153,9 @@ Die folgenden Variablen werden unverändert an `cloudreve-setup.sh` weitergereic
 
 | Variable | Default | Beschreibung |
 | --- | --- | --- |
-| `DOMAIN` | `reichi.cloud` | Domain |
+| `DOMAIN` | `reichi.cloud` | Apex-Domain; Zertifikat gilt standardmäßig auch für `www.$DOMAIN` |
+| `INCLUDE_WWW` | `1` | `0` = kein `www.` im Zertifikat |
+| `EXTRA_DOMAINS` | leer | weitere Hostnamen, leergetrennt |
 | `LE_EMAIL` | – | E-Mail für Let's Encrypt |
 | `CLOUDREVE_VERSION` | `latest` | Konkrete Version, z. B. `4.19.1` |
 | `USE_POSTGRES` | `1` | `0` = SQLite statt PostgreSQL |
@@ -242,6 +246,9 @@ Ausführen erhalten, nur das Binary wird auf die gewünschte Version gebracht.
 - **DNS zuerst** setzen. Schlägt die Zertifikatsausstellung fehl (DNS zeigt noch woanders hin,
   Port 80 von außen blockiert), startet Cloudreve mit einem Self-Signed-Zertifikat; danach einfach
   `cloudreve-issue-cert` im Container ausführen.
+- **`www.reichi.cloud`**: Das Zertifikat enthält standardmäßig Apex und `www`. Dafür braucht der
+  `www`-A-Record dieselbe IP (und bei Cloudflare graue Wolke). Im Cloudreve-Pro-Panel `www.reichi.cloud`
+  unter Licensed Subdomains eintragen. HTTP auf Port 80 leitet beide Namen auf `https://reichi.cloud` um.
 - **Routed-Setups** (z. B. Hetzner Zusatz-IPs): `CT_IP=<IP>/32` und `GATEWAY=<Host-IP>` sowie ggf.
   `CT_MAC` laut Hoster verwenden.
 - **NAT-Betrieb**: Die Regeln werden mit `iptables` angelegt und laufen parallel zur Proxmox-Firewall
